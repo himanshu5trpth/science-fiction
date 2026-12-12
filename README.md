@@ -105,7 +105,11 @@ scifi --format html --output dossier.html demo
 
 Global flags: `--help`, `--version`, `--config`, `--output`, `--format {text,json,jsonld,markdown,html}`, `--verbose`, `--quiet`, `--dry-run`, `--no-color`, `--db`.
 
-Subcommands: `doctor`, `demo`, `inspect`, `explore`, `hypothesize`, `novelty`, `design`, `preregister`, `run`, `update`, `verify`, `export`, `mcp`, `install-host {claude,antigravity,codex}`.
+Subcommands: `doctor`, `demo`, `inspect`, `explore`, `hypothesize`, `novelty`, `design`, `preregister`, `run`, `update`, `verify`, `export`, `profile`, `mcp`, `install-host {claude,antigravity,codex}`.
+
+## Dataset profiler and fingerprint registry
+
+`scifi profile data.csv` profiles a CSV with zero third-party dependencies (Parquet is optional via `pip install science-fiction[parquet]`): per-column type inference, missingness counts/rates, distinct counts, numeric min/max/mean/median/std, top values, and a SHA-256 fingerprint of the file. `--register` records the profile in the Lab Notebook hash registry, and `scifi preregister --dataset data.csv` seals the fingerprint (and full profile) inside the `AnalysisPlan` before exploratory/confirmatory splitting, so any later byte change is detected against the preregistration lock.
 
 ## Testing
 

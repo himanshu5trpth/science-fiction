@@ -75,6 +75,8 @@ def render_text(bundle: DossierBundle, *, no_color: bool = False) -> str:
         lines.append(_c("[5] Reality Bites — SHA-256 Preregistration Seal", "1;35", no_color=no_color))
         lines.append(f"  Plan ID     : {p.plan_id} | Split: {p.split_mode}")
         lines.append(f"  Lock SHA256 : {p.plan_sha256}")
+        if p.dataset_sha256:
+            lines.append(f"  Dataset     : {p.dataset_id} | SHA256: {p.dataset_sha256}")
         lines.append("")
 
     if bundle.result:
@@ -130,6 +132,10 @@ def render_markdown(bundle: DossierBundle) -> str:
                 f"- **SHA-256:** `{bundle.plan.plan_sha256}`",
             ]
         )
+        if bundle.plan.dataset_sha256:
+            parts.append(
+                f"- **Dataset:** `{bundle.plan.dataset_id}` (`{bundle.plan.dataset_sha256}`)"
+            )
     if bundle.result:
         r = bundle.result
         parts.extend(

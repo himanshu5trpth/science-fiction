@@ -30,6 +30,7 @@ dependencies = []
 
 [project.optional-dependencies]
 dev = ["pillow>=10.0"]
+parquet = ["pyarrow>=15.0"]
 
 [project.scripts]
 scifi = "science_fiction.cli:main"

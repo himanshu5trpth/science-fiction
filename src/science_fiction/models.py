@@ -131,6 +131,80 @@ class ExperimentDesign:
 
 
 @dataclass(frozen=True)
+class ColumnProfile:
+    """Per-column summary produced by the tabular dataset profiler."""
+
+    name: str
+    inferred_type: str  # "integer" | "number" | "boolean" | "string" | "empty"
+    total_count: int
+    non_missing_count: int
+    missing_count: int
+    missing_rate: float
+    distinct_count: int
+    min_value: float | None = None
+    max_value: float | None = None
+    mean: float | None = None
+    median: float | None = None
+    std: float | None = None
+    top_values: tuple[tuple[str, int], ...] = ()
+
+    def to_dict(self) -> dict[str, Any]:
+        d = asdict(self)
+        d["top_values"] = [[value, count] for value, count in self.top_values]
+        return d
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> ColumnProfile:
+        data = dict(d)
+        data["top_values"] = tuple(
+            (str(value), int(count)) for value, count in data.get("top_values", [])
+        )
+        return cls(**data)
+
+
+@dataclass(frozen=True)
+class DatasetProfile:
+    """Tabular dataset summary plus its SHA-256 fingerprint.
+
+    ``dataset_sha256`` is the tamper-evident fingerprint registered inside
+    an :class:`AnalysisPlan` before exploratory/confirmatory splitting.
+    For file-backed datasets it is the SHA-256 of the raw file bytes; for
+    in-memory rows it is the SHA-256 of the canonical column/row payload.
+    """
+
+    dataset_id: str
+    source_path: str
+    format: str  # "csv" | "parquet" | "memory"
+    n_rows: int
+    n_columns: int
+    columns: tuple[ColumnProfile, ...]
+    dataset_sha256: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "dataset_id": self.dataset_id,
+            "source_path": self.source_path,
+            "format": self.format,
+            "n_rows": self.n_rows,
+            "n_columns": self.n_columns,
+            "columns": [c.to_dict() for c in self.columns],
+            "dataset_sha256": self.dataset_sha256,
+        }
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> DatasetProfile:
+        data = dict(d)
+        data["columns"] = tuple(ColumnProfile.from_dict(c) for c in data.get("columns", []))
+        return cls(**data)
+
+    def column(self, name: str) -> ColumnProfile:
+        for col in self.columns:
+            if col.name == name:
+                return col
+        raise KeyError(f"No column named {name!r} in dataset {self.dataset_id!r}.")
+
+
+@dataclass(frozen=True)
 class AnalysisPlan:
     plan_id: str
     hypothesis_id: str
@@ -143,11 +217,25 @@ class AnalysisPlan:
     dataset_id: str
     created_utc: str
     plan_sha256: str
+    dataset_sha256: str = ""
+    dataset_profile: DatasetProfile | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        d = asdict(self)
-        d["adjustment_set"] = list(self.adjustment_set)
-        return d
+        return {
+            "plan_id": self.plan_id,
+            "hypothesis_id": self.hypothesis_id,
+            "design_id": self.design_id,
+            "split_mode": self.split_mode,
+            "adjustment_set": list(self.adjustment_set),
+            "alpha": self.alpha,
+            "mde": self.mde,
+            "seed": self.seed,
+            "dataset_id": self.dataset_id,
+            "created_utc": self.created_utc,
+            "plan_sha256": self.plan_sha256,
+            "dataset_sha256": self.dataset_sha256,
+            "dataset_profile": self.dataset_profile.to_dict() if self.dataset_profile else None,
+        }
 
 
 @dataclass(frozen=True)

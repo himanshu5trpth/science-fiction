@@ -22,6 +22,7 @@ from .models import (
     AnalysisPlan,
     CausalDAG,
     CausalEdge,
+    DatasetProfile,
     DimensionalCheck,
     DossierBundle,
     ExperimentDesign,
@@ -542,17 +543,42 @@ def preregister_plan(
     *,
     split_mode: str = "CONFIRMATORY",
     seed: int = 2026,
-    dataset_id: str = "chrono_espresso_paradox_v1",
+    dataset_id: str | None = None,
+    dataset_profile: DatasetProfile | None = None,
+    dataset_sha256: str | None = None,
 ) -> AnalysisPlan:
-    """Lock a tamper-evident SHA-256 AnalysisPlan before running confirmatory data."""
+    """Lock a tamper-evident SHA-256 AnalysisPlan before running confirmatory data.
+
+    Pass a ``dataset_profile`` (from :mod:`science_fiction.dataset`) to
+    register its SHA-256 fingerprint inside the plan -- and therefore bind
+    it into ``plan_sha256`` -- before any exploratory/confirmatory
+    splitting.  ``dataset_sha256`` alone registers just the fingerprint.
+    """
     if split_mode not in ("EXPLORATORY", "CONFIRMATORY"):
         raise ValueError("split_mode must be 'EXPLORATORY' or 'CONFIRMATORY'.")
     if not design.adjustment.identifiable or not design.adjustment.minimal_adjustment_sets:
         raise ValueError("Cannot preregister unidentifiable causal design.")
+    if dataset_profile is not None and dataset_sha256 and dataset_sha256 != dataset_profile.dataset_sha256:
+        raise ValueError(
+            "dataset_sha256 does not match dataset_profile.dataset_sha256 "
+            f"({dataset_sha256!r} != {dataset_profile.dataset_sha256!r})."
+        )
+    resolved_sha256 = dataset_sha256 or (dataset_profile.dataset_sha256 if dataset_profile else "")
+    resolved_dataset_id = (
+        dataset_id
+        or (dataset_profile.dataset_id if dataset_profile else "")
+        or "chrono_espresso_paradox_v1"
+    )
     adj_set = design.adjustment.minimal_adjustment_sets[0]
     created = utc_now_iso()
     plan_id = "PLAN-" + sha256_of(
-        {"d": design.design_id, "split": split_mode, "seed": seed, "adj": list(adj_set)}
+        {
+            "d": design.design_id,
+            "split": split_mode,
+            "seed": seed,
+            "adj": list(adj_set),
+            "dataset_sha256": resolved_sha256,
+        }
     )[:8].upper()
     body = {
         "plan_id": plan_id,
@@ -563,8 +589,10 @@ def preregister_plan(
         "alpha": design.alpha,
         "mde": design.mde,
         "seed": seed,
-        "dataset_id": dataset_id,
+        "dataset_id": resolved_dataset_id,
         "created_utc": created,
+        "dataset_sha256": resolved_sha256,
+        "dataset_profile": dataset_profile.to_dict() if dataset_profile else None,
     }
     plan_sha = sha256_of(body)
     return AnalysisPlan(
@@ -576,9 +604,11 @@ def preregister_plan(
         alpha=design.alpha,
         mde=design.mde,
         seed=seed,
-        dataset_id=dataset_id,
+        dataset_id=resolved_dataset_id,
         created_utc=created,
         plan_sha256=plan_sha,
+        dataset_sha256=resolved_sha256,
+        dataset_profile=dataset_profile,
     )
 
 

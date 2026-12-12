@@ -7,6 +7,7 @@ import sys
 from typing import Any, TextIO
 
 from . import APP_NAME, __version__
+from .dataset import profile_dataset
 from .engine import (
     analyze_backdoor,
     audit_novelty,
@@ -65,6 +66,18 @@ TOOLS: list[dict[str, Any]] = [
             "properties": {"seed": {"type": "integer", "default": 2026}},
         },
     },
+    {
+        "name": "scifi_profile_dataset",
+        "description": "Profile a CSV (zero-dependency) or Parquet (optional pyarrow) dataset: column summaries, missingness rates, and SHA-256 fingerprint.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string"},
+                "dataset_id": {"type": "string"},
+            },
+            "required": ["path"],
+        },
+    },
 ]
 
 
@@ -96,6 +109,12 @@ def _call_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
     if name == "scifi_demo":
         bundle = run_full_demo(seed=int(args.get("seed", 2026)))
         return bundle.to_dict()
+    if name == "scifi_profile_dataset":
+        dataset_id = args.get("dataset_id")
+        profile = profile_dataset(
+            str(args["path"]), dataset_id=str(dataset_id) if dataset_id else None
+        )
+        return {"profile": profile.to_dict()}
     raise KeyError(f"Unknown tool: {name}")
 
 

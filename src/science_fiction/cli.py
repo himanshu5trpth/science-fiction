@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import sys
 from pathlib import Path
 from typing import Any
 
 from . import APP_ALIAS, APP_NAME, TAGLINE, __version__
+from .dataset import profile_dataset
 from .engine import (
     audit_novelty,
     default_benchmark_dag,
@@ -104,6 +106,14 @@ def build_parser() -> argparse.ArgumentParser:
     _add_common_flags(p_pre, suppress_defaults=True)
     p_pre.add_argument("--split", choices=["EXPLORATORY", "CONFIRMATORY"], default="CONFIRMATORY")
     p_pre.add_argument("--seed", type=int, default=2026)
+    p_pre.add_argument("--dataset", default=None, help="CSV/Parquet dataset to profile and seal (SHA-256) into the plan.")
+
+    p_prof = sub.add_parser("profile", help="Profile a CSV/Parquet dataset and print its SHA-256 fingerprint.")
+    _add_common_flags(p_prof, suppress_defaults=True)
+    p_prof.add_argument("path", help="Path to a .csv, .tsv, .parquet or .pq file.")
+    p_prof.add_argument("--dataset-id", default=None, help="Dataset identifier (defaults to the file stem).")
+    p_prof.add_argument("--delimiter", default=",", help="CSV delimiter (default ',').")
+    p_prof.add_argument("--register", action="store_true", help="Record the profile in the Lab Notebook hash registry.")
 
     p_run = sub.add_parser("run", help="Execute a preregistered experiment on isolated data split.")
     _add_common_flags(p_run, suppress_defaults=True)
@@ -189,6 +199,40 @@ def _cmd_install_host(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_profile(args: argparse.Namespace) -> int:
+    try:
+        profile = profile_dataset(
+            args.path, dataset_id=args.dataset_id, delimiter=args.delimiter
+        )
+    except (FileNotFoundError, ValueError, ImportError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
+    if args.register and not args.dry_run:
+        LabNotebookStore(args.db).record_dataset_profile(profile)
+    if args.format in ("json", "jsonld", "markdown"):
+        _emit_output(json.dumps(profile.to_dict(), indent=2), args)
+        return 0
+    lines = [
+        f"Dataset   : {profile.dataset_id} ({profile.format})",
+        f"Source    : {profile.source_path}",
+        f"Rows      : {profile.n_rows} | Columns: {profile.n_columns}",
+        f"SHA-256   : {profile.dataset_sha256}",
+        "",
+    ]
+    for col in profile.columns:
+        stats = (
+            f"min={col.min_value} max={col.max_value} mean={col.mean}"
+            if col.min_value is not None
+            else (f"top={list(col.top_values)}" if col.top_values else "")
+        )
+        lines.append(
+            f"  {col.name}: type={col.inferred_type} missing={col.missing_count} "
+            f"({col.missing_rate:.2%}) distinct={col.distinct_count} {stats}".rstrip()
+        )
+    _emit_output("\n".join(lines), args)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -243,9 +287,27 @@ def main(argv: list[str] | None = None) -> int:
         _emit_output(format_bundle(bundle, args.format, no_color=args.no_color), args)
         return 0
 
+    if cmd == "profile":
+        return _cmd_profile(args)
+
     if cmd in ("preregister", "run", "update", "demo", "export"):
         seed = getattr(args, "seed", 2026)
         bundle = run_full_demo(seed=seed)
+        dataset_path = getattr(args, "dataset", None)
+        if cmd == "preregister" and dataset_path:
+            try:
+                dataset_profile = profile_dataset(dataset_path)
+            except (FileNotFoundError, ValueError, ImportError) as exc:
+                print(f"Error: {exc}", file=sys.stderr)
+                return 2
+            if bundle.design is not None:
+                sealed_plan = preregister_plan(
+                    bundle.design,
+                    split_mode=getattr(args, "split", "CONFIRMATORY"),
+                    seed=seed,
+                    dataset_profile=dataset_profile,
+                )
+                bundle = dataclasses.replace(bundle, plan=sealed_plan)
         if not args.dry_run and cmd in ("preregister", "run", "update"):
             store = LabNotebookStore(args.db)
             if bundle.plan:

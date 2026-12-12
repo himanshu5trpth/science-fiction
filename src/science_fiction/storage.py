@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
-from .models import AnalysisPlan, DossierBundle, ExperimentResult, LabEntry
+from .models import AnalysisPlan, DatasetProfile, DossierBundle, ExperimentResult, LabEntry
 
 JSONLD_CONTEXT = {
     "@vocab": "https://schema.org/",
@@ -105,8 +105,68 @@ class LabNotebookStore:
                     evidence_sha256 TEXT NOT NULL,
                     recorded_utc TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS datasets (
+                    dataset_sha256 TEXT PRIMARY KEY,
+                    dataset_id TEXT NOT NULL,
+                    format TEXT NOT NULL,
+                    n_rows INTEGER NOT NULL,
+                    profile_json TEXT NOT NULL,
+                    created_utc TEXT NOT NULL
+                );
                 """
             )
+
+    def _record_dataset_profile(self, conn: sqlite3.Connection, profile: DatasetProfile) -> None:
+        payload_json = canonical_json(profile.to_dict())
+        now = utc_now_iso()
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO datasets
+            (dataset_sha256, dataset_id, format, n_rows, profile_json, created_utc)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                profile.dataset_sha256,
+                profile.dataset_id,
+                profile.format,
+                profile.n_rows,
+                payload_json,
+                now,
+            ),
+        )
+        conn.execute(
+            """
+            INSERT INTO events (event_type, entity_id, payload_json, payload_sha256, created_utc)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            ("DATASET_PROFILE", profile.dataset_sha256, payload_json, profile.dataset_sha256, now),
+        )
+
+    def record_dataset_profile(self, profile: DatasetProfile) -> None:
+        """Register a dataset fingerprint/profile in the hash registry."""
+        if not profile.dataset_sha256:
+            raise ValueError("Cannot register a DatasetProfile without a dataset_sha256 fingerprint.")
+        with self._connect() as conn:
+            self._record_dataset_profile(conn, profile)
+
+    def get_dataset_profile(self, dataset_sha256: str) -> DatasetProfile | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT profile_json FROM datasets WHERE dataset_sha256 = ?", (dataset_sha256,)
+            ).fetchone()
+        if not row:
+            return None
+        return DatasetProfile.from_dict(json.loads(row["profile_json"]))
+
+    def find_dataset_profile(self, dataset_id: str) -> DatasetProfile | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT profile_json FROM datasets WHERE dataset_id = ? ORDER BY created_utc DESC LIMIT 1",
+                (dataset_id,),
+            ).fetchone()
+        if not row:
+            return None
+        return DatasetProfile.from_dict(json.loads(row["profile_json"]))
 
     def record_plan(self, plan: AnalysisPlan) -> None:
         payload = plan.to_dict()
@@ -126,6 +186,8 @@ class LabNotebookStore:
                 """,
                 ("PREREGISTER_PLAN", plan.plan_id, payload_json, plan.plan_sha256, plan.created_utc),
             )
+            if plan.dataset_profile is not None:
+                self._record_dataset_profile(conn, plan.dataset_profile)
 
     def record_run(self, result: ExperimentResult) -> None:
         payload = result.to_dict()
@@ -183,28 +245,47 @@ class LabNotebookStore:
             return None
         d = json.loads(row["plan_json"])
         d["adjustment_set"] = tuple(d["adjustment_set"])
+        # Plans stored before the dataset profiler have no fingerprint fields.
+        d.setdefault("dataset_sha256", "")
+        profile = d.get("dataset_profile")
+        d["dataset_profile"] = DatasetProfile.from_dict(profile) if isinstance(profile, dict) else None
         return AnalysisPlan(**d)
 
     def verify_integrity(self) -> dict[str, Any]:
-        """Verify SHA-256 hashes of all stored plans and event logs."""
+        """Verify SHA-256 hashes of all stored plans, datasets, and event logs."""
         with self._connect() as conn:
             plans = conn.execute("SELECT plan_id, plan_sha256, plan_json FROM plans").fetchall()
             events = conn.execute("SELECT id, event_type, entity_id, payload_json, payload_sha256 FROM events").fetchall()
+            datasets = conn.execute("SELECT dataset_sha256, profile_json FROM datasets").fetchall()
 
         plan_failures: list[str] = []
         for row in plans:
             d = json.loads(row["plan_json"])
             stored_sha = d.pop("plan_sha256", "")
-            # Recompute plan_sha256 over the plan body without plan_sha256 itself
+            # Recompute plan_sha256 over the plan body without plan_sha256 itself.
+            # The body includes dataset_sha256/dataset_profile when present, so
+            # tampering with the registered dataset fingerprint is detected.
             recomputed = sha256_of(d)
             if stored_sha != row["plan_sha256"] or recomputed != row["plan_sha256"]:
                 plan_failures.append(row["plan_id"])
 
+        dataset_failures: list[str] = []
+        for row in datasets:
+            try:
+                profile = DatasetProfile.from_dict(json.loads(row["profile_json"]))
+            except (ValueError, TypeError, KeyError):
+                dataset_failures.append(row["dataset_sha256"])
+                continue
+            if profile.dataset_sha256 != row["dataset_sha256"]:
+                dataset_failures.append(row["dataset_sha256"])
+
         return {
-            "ok": len(plan_failures) == 0,
+            "ok": len(plan_failures) == 0 and len(dataset_failures) == 0,
             "plans_checked": len(plans),
+            "datasets_checked": len(datasets),
             "events_logged": len(events),
             "plan_failures": plan_failures,
+            "dataset_failures": dataset_failures,
         }
 
     def list_events(self, limit: int = 20) -> list[dict[str, Any]]:
